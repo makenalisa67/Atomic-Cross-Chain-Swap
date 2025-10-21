@@ -11,8 +11,13 @@
 (define-constant err-invalid-amount (err u108))
 (define-constant err-transfer-failed (err u109))
 (define-constant err-same-participant (err u110))
+(define-constant err-dispute-not-found (err u111))
+(define-constant err-dispute-already-resolved (err u112))
+(define-constant err-invalid-dispute-reason (err u113))
+(define-constant err-unauthorized-dispute-initiator (err u114))
 
 (define-data-var swap-counter uint u0)
+(define-data-var dispute-counter uint u0)
 
 (define-map swaps 
   { swap-id: uint }
@@ -31,10 +36,26 @@
   { hash: (buff 32) }
   { secret: (buff 32) })
 
+(define-map disputes
+  { dispute-id: uint }
+  {
+    swap-id: uint,
+    initiator: principal,
+    reason: (string-ascii 256),
+    created-at: uint,
+    resolved: bool,
+    resolution: (optional (string-ascii 256))
+  })
+
 (define-private (get-next-swap-id)
   (begin
     (var-set swap-counter (+ (var-get swap-counter) u1))
     (var-get swap-counter)))
+
+(define-private (get-next-dispute-id)
+  (begin
+    (var-set dispute-counter (+ (var-get dispute-counter) u1))
+    (var-get dispute-counter)))
 
 (define-private (validate-hash-secret (hash (buff 32)) (secret (buff 32)))
   (is-eq hash (sha256 secret)))
@@ -220,6 +241,59 @@
                 u0
                 (- (get time-lock swap-data) burn-block-height))
     u0))
+
+(define-public (initiate-dispute (swap-id uint) (reason (string-ascii 256)))
+  (match (map-get? swaps { swap-id: swap-id })
+    swap-data (begin
+      (asserts! (or (is-eq tx-sender (get initiator swap-data)) (is-eq tx-sender (get participant swap-data))) err-unauthorized-dispute-initiator)
+      (asserts! (> (len reason) u0) err-invalid-dispute-reason)
+      (let ((dispute-id (get-next-dispute-id)))
+        (map-set disputes
+          { dispute-id: dispute-id }
+          {
+            swap-id: swap-id,
+            initiator: tx-sender,
+            reason: reason,
+            created-at: burn-block-height,
+            resolved: false,
+            resolution: none
+          })
+        (print {
+          event: "dispute-initiated",
+          dispute-id: dispute-id,
+          swap-id: swap-id,
+          initiator: tx-sender,
+          reason: reason
+        })
+        (ok dispute-id)))
+    err-swap-not-found))
+
+(define-public (resolve-dispute (dispute-id uint) (resolution (string-ascii 256)))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (match (map-get? disputes { dispute-id: dispute-id })
+      dispute-data (begin
+        (asserts! (not (get resolved dispute-data)) err-dispute-already-resolved)
+        (asserts! (> (len resolution) u0) err-invalid-dispute-reason)
+        (map-set disputes
+          { dispute-id: dispute-id }
+          (merge dispute-data {
+            resolved: true,
+            resolution: (some resolution)
+          }))
+        (print {
+          event: "dispute-resolved",
+          dispute-id: dispute-id,
+          resolution: resolution
+        })
+        (ok true))
+      err-dispute-not-found)))
+
+(define-read-only (get-dispute (dispute-id uint))
+  (map-get? disputes { dispute-id: dispute-id }))
+
+(define-read-only (get-dispute-count)
+  (var-get dispute-counter))
 
 (define-read-only (get-all-swap-events)
   (var-get swap-counter))
