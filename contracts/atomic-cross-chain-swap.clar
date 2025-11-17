@@ -15,9 +15,11 @@
 (define-constant err-dispute-already-resolved (err u112))
 (define-constant err-invalid-dispute-reason (err u113))
 (define-constant err-unauthorized-dispute-initiator (err u114))
+(define-constant err-contract-paused (err u115))
 
 (define-data-var swap-counter uint u0)
 (define-data-var dispute-counter uint u0)
+(define-data-var paused bool false)
 
 (define-map swaps 
   { swap-id: uint }
@@ -111,6 +113,7 @@
   (time-lock-duration uint))
   (let ((swap-id (get-next-swap-id))
         (time-lock (+ burn-block-height time-lock-duration)))
+    (asserts! (not (var-get paused)) err-contract-paused)
     (asserts! (not (is-eq tx-sender participant)) err-same-participant)
     (asserts! (> amount u0) err-invalid-amount)
     (asserts! (> time-lock-duration u0) err-invalid-amount)
@@ -138,7 +141,7 @@
       hash-lock: hash-lock,
       time-lock: time-lock
     })
-    (ok swap-id)))
+      (ok swap-id)))
 
 (define-public (claim-swap (swap-id uint) (secret (buff 32)))
   (match (map-get? swaps { swap-id: swap-id })
@@ -297,3 +300,12 @@
 
 (define-read-only (get-all-swap-events)
   (var-get swap-counter))
+
+(define-read-only (is-paused)
+  (var-get paused))
+
+(define-public (set-paused (value bool))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set paused value)
+    (ok true)))
