@@ -50,9 +50,7 @@
     resolution: (optional (string-ascii 256))
   })
 
-(define-map cancellation-votes 
-  { swap-id: uint } 
-  { initiator: bool, participant: bool })
+
 
 (define-private (get-next-swap-id)
   (begin
@@ -201,6 +199,28 @@
       (ok true))
     err-swap-not-found))
 
+(define-public (cancel-swap (swap-id uint))
+  (match (map-get? swaps { swap-id: swap-id })
+    swap-data (begin
+      (asserts! (is-eq tx-sender (get participant swap-data)) err-not-participant)
+      (asserts! (not (get claimed swap-data)) err-swap-already-claimed)
+      (asserts! (not (get refunded swap-data)) err-swap-already-refunded)
+      
+      (map-set swaps 
+        { swap-id: swap-id }
+        (merge swap-data { refunded: true }))
+      
+      (try! (as-contract (transfer-stx (get amount swap-data) tx-sender (get initiator swap-data))))
+      
+      (print {
+        event: "swap-cancelled",
+        swap-id: swap-id,
+        participant: tx-sender,
+        initiator: (get initiator swap-data)
+      })
+      (ok true))
+    err-swap-not-found))
+
 (define-read-only (get-secret-by-hash (hash (buff 32)))
   (map-get? swap-secrets { hash: hash }))
 
@@ -315,31 +335,4 @@
     (var-set paused value)
     (ok true)))
 
-(define-public (vote-cancel (swap-id uint))
-  (match (map-get? swaps { swap-id: swap-id })
-    swap-data 
-    (let ((is-initiator (is-eq tx-sender (get initiator swap-data)))
-          (is-participant (is-eq tx-sender (get participant swap-data)))
-          (votes (default-to { initiator: false, participant: false } (map-get? cancellation-votes { swap-id: swap-id }))))
-      (asserts! (or is-initiator is-participant) err-not-participant)
-      (asserts! (not (get claimed swap-data)) err-swap-already-claimed)
-      (asserts! (not (get refunded swap-data)) err-swap-already-refunded)
-      
-      (let ((new-votes (merge votes {
-             initiator: (or (get initiator votes) is-initiator),
-             participant: (or (get participant votes) is-participant)
-           })))
-        (map-set cancellation-votes { swap-id: swap-id } new-votes)
-        (if (and (get initiator new-votes) (get participant new-votes))
-          (begin
-            (map-set swaps { swap-id: swap-id } (merge swap-data { refunded: true }))
-            (try! (as-contract (transfer-stx (get amount swap-data) tx-sender (get initiator swap-data))))
-            (print {
-              event: "swap-cancelled-mutually",
-              swap-id: swap-id,
-              initiator: (get initiator swap-data),
-              participant: (get participant swap-data)
-            })
-            (ok true))
-          (ok true))))
-    err-swap-not-found))
+
