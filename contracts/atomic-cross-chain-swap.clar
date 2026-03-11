@@ -17,6 +17,7 @@
 (define-constant err-unauthorized-dispute-initiator (err u114))
 (define-constant err-contract-paused (err u115))
 (define-constant err-not-participant (err u116))
+(define-constant err-hash-lock-already-used (err u117))
 
 (define-data-var swap-counter uint u0)
 (define-data-var dispute-counter uint u0)
@@ -38,6 +39,10 @@
 (define-map swap-secrets
   { hash: (buff 32) }
   { secret: (buff 32) })
+
+(define-map swap-ids-by-hash-lock
+  { hash-lock: (buff 32) }
+  { swap-id: uint })
 
 (define-map disputes
   { dispute-id: uint }
@@ -72,6 +77,14 @@
 
 (define-read-only (get-swap (swap-id uint))
   (map-get? swaps { swap-id: swap-id }))
+
+(define-read-only (get-swap-id-by-hash-lock (hash-lock (buff 32)))
+  (map-get? swap-ids-by-hash-lock { hash-lock: hash-lock }))
+
+(define-read-only (get-swap-by-hash-lock (hash-lock (buff 32)))
+  (match (map-get? swap-ids-by-hash-lock { hash-lock: hash-lock })
+    id-data (map-get? swaps { swap-id: (get swap-id id-data) })
+    none))
 
 (define-read-only (get-swap-status (swap-id uint))
   (match (map-get? swaps { swap-id: swap-id })
@@ -120,8 +133,12 @@
     (asserts! (not (is-eq tx-sender participant)) err-same-participant)
     (asserts! (> amount u0) err-invalid-amount)
     (asserts! (> time-lock-duration u0) err-invalid-amount)
+    (asserts! (is-eq (map-get? swap-ids-by-hash-lock { hash-lock: hash-lock }) none) err-hash-lock-already-used)
     
     (try! (transfer-stx amount tx-sender (as-contract tx-sender)))
+    (map-set swap-ids-by-hash-lock
+      { hash-lock: hash-lock }
+      { swap-id: swap-id })
     (map-set swaps 
       { swap-id: swap-id }
       {
@@ -177,6 +194,11 @@
       (ok true))
     err-swap-not-found))
 
+(define-public (claim-swap-by-hash-lock (hash-lock (buff 32)) (secret (buff 32)))
+  (match (map-get? swap-ids-by-hash-lock { hash-lock: hash-lock })
+    id-data (claim-swap (get swap-id id-data) secret)
+    err-swap-not-found))
+
 (define-public (refund-swap (swap-id uint))
   (match (map-get? swaps { swap-id: swap-id })
     swap-data (begin
@@ -197,6 +219,11 @@
         initiator: tx-sender
       })
       (ok true))
+    err-swap-not-found))
+
+(define-public (refund-swap-by-hash-lock (hash-lock (buff 32)))
+  (match (map-get? swap-ids-by-hash-lock { hash-lock: hash-lock })
+    id-data (refund-swap (get swap-id id-data))
     err-swap-not-found))
 
 (define-public (cancel-swap (swap-id uint))
